@@ -9,7 +9,6 @@ const WHATSAPP_NUMBER = "523411057485";
 
 let products = [];
 let cart = [];
-let activeCategoryFilter = 'all';
 
 // Elementos del DOM
 const productsGrid = document.getElementById('products-grid');
@@ -36,7 +35,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       })
       .filter(Boolean);
     saveCartToStorage();
-    renderProducts('all');
+    renderProducts('featured');
     updateCartUI();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -78,12 +77,26 @@ function showCatalogError(message) {
 
 function renderProducts(categoryFilter = 'all') {
   if (!productsGrid) return;
-  activeCategoryFilter = categoryFilter;
+  filterBtns.forEach(button => {
+    button.classList.toggle('active', button.dataset.category === categoryFilter);
+  });
+  document.getElementById('products-heading').textContent = categoryFilter === 'featured'
+    ? 'PRODUCTOS DESTACADOS'
+    : categoryFilter === 'all'
+      ? 'TODOS LOS PRODUCTOS'
+      : `COLECCIÓN: ${categoryFilter.toLocaleUpperCase('es-MX')}`;
   productsGrid.innerHTML = '';
 
-  const filtered = categoryFilter === 'all' 
-    ? products 
-    : products.filter(p => p.category === categoryFilter);
+  let filtered;
+  if (categoryFilter === 'featured') {
+    const featuredByCategory = new Map();
+    products.forEach(product => featuredByCategory.set(product.category, product));
+    filtered = Array.from(featuredByCategory.values());
+  } else {
+    filtered = categoryFilter === 'all'
+      ? products
+      : products.filter(product => product.category === categoryFilter);
+  }
 
   if (filtered.length === 0) {
     const notice = document.createElement('p');
@@ -184,10 +197,8 @@ function getProductImageUrls(product) {
 function setupEventListeners() {
   // Filtros de botones tradicionales
   filterBtns.forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      filterBtns.forEach(b => b.classList.remove('active'));
-      e.target.classList.add('active');
-      renderProducts(e.target.dataset.category);
+    btn.addEventListener('click', (event) => {
+      renderProducts(event.currentTarget.dataset.category);
     });
   });
 
@@ -196,15 +207,6 @@ function setupEventListeners() {
     card.addEventListener('click', () => {
       const selectedCat = card.dataset.category;
       
-      // Sincronizar botones de filtro
-      filterBtns.forEach(b => {
-        if (b.dataset.category === selectedCat) {
-          b.classList.add('active');
-        } else {
-          b.classList.remove('active');
-        }
-      });
-
       // Renderizar y hacer scroll suave hacia la sección del catálogo
       renderProducts(selectedCat);
       document.getElementById('productos').scrollIntoView({ behavior: 'smooth' });
