@@ -1,10 +1,12 @@
--- Run this once in the Supabase SQL Editor to enable product descriptions and photo uploads.
+-- Run this once in the Supabase SQL Editor to enable product and photo descriptions, plus photo uploads.
 -- Use the same admin user UUID configured in supabase-setup.sql.
 -- If you changed that UUID in the setup script, use the same value in the policies below.
 
 alter table public.products
   add column if not exists description text not null default '',
-  add column if not exists images text[] not null default '{}';
+  add column if not exists image_description text not null default '',
+  add column if not exists images text[] not null default '{}',
+  add column if not exists image_descriptions text[] not null default '{}';
 
 insert into storage.buckets (id, name, public)
 values ('product-images', 'product-images', true)

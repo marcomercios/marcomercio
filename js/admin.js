@@ -15,7 +15,10 @@ const pDescriptionInput = document.getElementById('p-description');
 const pCategoryInput = document.getElementById('p-category');
 const pPriceInput = document.getElementById('p-price');
 const pImageInput = document.getElementById('p-image');
+const pImageDescriptionInput = document.getElementById('p-image-description');
 const pImagesInput = document.getElementById('p-images');
+const existingImageDescriptions = document.getElementById('existing-image-descriptions');
+const newImageDescriptions = document.getElementById('new-image-descriptions');
 const pStatusInput = document.getElementById('p-status');
 const formSubmitBtn = document.getElementById('form-submit-btn');
 const cancelEditBtn = document.getElementById('cancel-edit-btn');
@@ -80,6 +83,7 @@ function setupAdminListeners() {
 
   productForm.addEventListener('submit', handleFormSubmit);
   cancelEditBtn.addEventListener('click', resetForm);
+  pImagesInput.addEventListener('change', renderNewImageDescriptionFields);
 
   adminTableBody.addEventListener('click', (event) => {
     const button = event.target.closest('button[data-action]');
@@ -96,22 +100,24 @@ function setupAdminListeners() {
 async function loadAdminProducts() {
   let { data, error } = await supabase
     .from('products')
-    .select('id, sku, name, description, category, price, image, images, status')
+    .select('id, sku, name, description, image_description, category, price, image, images, image_descriptions, status')
     .order('created_at', { ascending: true });
 
-  if (error && (error.code === '42703' || /description|images/i.test(error.message))) {
-    ({ data, error } = await supabase
-      .from('products')
-      .select('id, sku, name, category, price, image, status')
-      .order('created_at', { ascending: true }));
-  }
-
   if (error) {
-    showAdminError(`No se pudo cargar el catálogo: ${error.message}`);
+    const migrationMissing = error.code === '42703' || /description|images/i.test(error.message);
+    showAdminError(migrationMissing
+      ? 'Faltan columnas para descripciones y fotos. Ejecuta supabase-catalog-migration.sql en Supabase y vuelve a cargar esta página.'
+      : `No se pudo cargar el catálogo: ${error.message}`);
     return;
   }
 
-  productsList = data;
+  productsList = (data || []).map((product) => ({
+    ...product,
+    description: product.description || '',
+    image_description: product.image_description || '',
+    images: Array.isArray(product.images) ? product.images : [],
+    image_descriptions: Array.isArray(product.image_descriptions) ? product.image_descriptions : []
+  }));
   showAdminError('');
   renderAdminTable();
 }
@@ -179,6 +185,11 @@ async function handleFormSubmit(event) {
   try {
     const uploadedUrls = await uploadProductImages(files, sku, uploadedPaths);
     const image = pImageInput.value.trim() || uploadedUrls[0] || existingProduct?.image;
+    const addedDescriptions = Array.from(
+      newImageDescriptions.querySelectorAll('[data-new-image-description]'),
+      input => input.value.trim()
+    );
+    const firstUploadIsPrimary = !pImageInput.value.trim() && !existingProduct?.image && uploadedUrls.length > 0;
 
     if (!image) {
       throw new Error('Agrega una URL de imagen principal o sube al menos una foto.');
@@ -188,30 +199,35 @@ async function handleFormSubmit(event) {
       sku,
       name: pNameInput.value.trim(),
       description: pDescriptionInput.value.trim(),
+      image_description: pImageDescriptionInput.value.trim() || (firstUploadIsPrimary ? addedDescriptions[0] : ''),
       category: pCategoryInput.value,
       price: Number(pPriceInput.value),
       image,
       images: [...new Set([...(existingProduct?.images || []), ...uploadedPaths])],
+      image_descriptions: [
+        ...(existingProduct?.images || []).map((path, index) => {
+          if (isPrimaryImagePath(existingProduct, path)) return '';
+          return existingImageDescriptions.querySelector(`[data-existing-image-index="${index}"]`)?.value.trim()
+            ?? existingProduct.image_descriptions?.[index]
+            ?? '';
+        }),
+        ...addedDescriptions.map((description, index) => (
+          firstUploadIsPrimary && index === 0 ? '' : description
+        ))
+      ],
       status: pStatusInput.value
     };
 
-    let query = id
-      ? supabase.from('products').update(product).eq('id', id)
-      : supabase.from('products').insert(product);
-    let { error } = await query;
+    const result = id
+      ? await supabase.from('products').update(product).eq('id', id)
+      : await supabase.from('products').insert(product);
 
-    if (error && (error.code === '42703' || /description|images/i.test(error.message))) {
-      const { description, images, ...baselineProduct } = product;
-      if (uploadedUrls.length > 0) baselineProduct.image = uploadedUrls[0];
-      query = id
-        ? supabase.from('products').update(baselineProduct).eq('id', id)
-        : supabase.from('products').insert(baselineProduct);
-      ({ error } = await query);
-    }
-
-    if (error) {
+    if (result.error) {
       const cleanupMessage = await removeUploadedImages(uploadedPaths);
-      showAdminError(`No se pudo guardar el producto: ${error.message}${cleanupMessage}`);
+      const migrationMissing = result.error.code === '42703' || /image_description|description|images/i.test(result.error.message);
+      showAdminError(migrationMissing
+        ? `Faltan columnas para descripciones y fotos. Ejecuta supabase-catalog-migration.sql en Supabase.${cleanupMessage}`
+        : `No se pudo guardar el producto: ${result.error.message}${cleanupMessage}`);
       return;
     }
 
@@ -277,10 +293,59 @@ function editProduct(id) {
   pCategoryInput.value = product.category;
   pPriceInput.value = product.price;
   pImageInput.value = product.image;
+  const primaryImageIndex = (product.images || []).findIndex(path => isPrimaryImagePath(product, path));
+  pImageDescriptionInput.value = product.image_description
+    || product.image_descriptions?.[primaryImageIndex]
+    || '';
   pStatusInput.value = product.status;
+  renderExistingImageDescriptionFields(product);
+  renderNewImageDescriptionFields();
 
   formSubmitBtn.textContent = 'Actualizar Producto';
   cancelEditBtn.style.display = 'inline-block';
+}
+
+function renderExistingImageDescriptionFields(product) {
+  existingImageDescriptions.replaceChildren();
+  (product.images || []).forEach((path, index) => {
+    if (isPrimaryImagePath(product, path)) return;
+
+    const label = document.createElement('label');
+    const description = document.createElement('textarea');
+    const fileName = path.split('/').pop();
+
+    description.id = `existing-image-description-${index}`;
+    label.htmlFor = description.id;
+    label.textContent = `Descripción de foto guardada: ${fileName}`;
+    description.rows = 2;
+    description.maxLength = 300;
+    description.value = product.image_descriptions?.[index] || '';
+    description.dataset.existingImageIndex = String(index);
+    existingImageDescriptions.append(label, description);
+  });
+}
+
+function isPrimaryImagePath(product, path) {
+  const publicUrl = path.startsWith('http')
+    ? path
+    : supabase.storage.from('product-images').getPublicUrl(path).data.publicUrl;
+  return publicUrl === product.image;
+}
+
+function renderNewImageDescriptionFields() {
+  newImageDescriptions.replaceChildren();
+  Array.from(pImagesInput.files || []).forEach((file, index) => {
+    const label = document.createElement('label');
+    const description = document.createElement('textarea');
+
+    description.id = `new-image-description-${index}`;
+    label.htmlFor = description.id;
+    label.textContent = `Descripción para ${file.name}`;
+    description.rows = 2;
+    description.maxLength = 300;
+    description.dataset.newImageDescription = String(index);
+    newImageDescriptions.append(label, description);
+  });
 }
 
 async function deleteProduct(id) {
@@ -303,6 +368,8 @@ async function deleteProduct(id) {
 function resetForm() {
   productForm.reset();
   productIdInput.value = '';
+  existingImageDescriptions.replaceChildren();
+  newImageDescriptions.replaceChildren();
   pSkuInput.disabled = false;
   formSubmitBtn.textContent = 'Guardar Producto';
   cancelEditBtn.style.display = 'none';

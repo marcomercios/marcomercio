@@ -4,14 +4,20 @@
  */
 
 import { supabase } from './supabase.js';
+import { showToast, observeReveal } from './ui.js';
 
 const WHATSAPP_NUMBER = "523411057485";
 
 let products = [];
 let cart = [];
+let favorites = loadFavorites();
+let currentCategory = 'featured';
+let searchTerm = '';
+let sortMode = 'default';
 
 // Elementos del DOM
 const productsGrid = document.getElementById('products-grid');
+const catalogNotice = document.getElementById('catalog-notice');
 const cartModal = document.getElementById('cart-modal');
 const cartToggleBtn = document.getElementById('cart-toggle-btn');
 const closeCartBtn = document.getElementById('close-cart-btn');
@@ -21,12 +27,16 @@ const cartCounter = document.getElementById('cart-counter');
 const checkoutWhatsappBtn = document.getElementById('checkout-whatsapp-btn');
 const filterBtns = document.querySelectorAll('.filter-btn');
 const categoryCards = document.querySelectorAll('.category-card');
+const searchInput = document.getElementById('search-input');
+const sortSelect = document.getElementById('sort-select');
+const qvModal = document.getElementById('qv-modal');
 
 document.addEventListener('DOMContentLoaded', async () => {
   setupEventListeners();
   loadCartFromStorage();
 
   try {
+    showSkeletons();
     await loadProducts();
     cart = cart
       .map(item => {
@@ -44,27 +54,47 @@ document.addEventListener('DOMContentLoaded', async () => {
 });
 
 async function loadProducts() {
-  let query = supabase
+  const query = supabase
     .from('products')
-    .select('id, sku, name, description, category, price, image, images, status')
+    .select('id, sku, name, description, image_description, category, price, image, images, image_descriptions, status')
     .order('created_at', { ascending: true });
 
   let { data, error } = await query;
+  let compatibilityMessage = '';
 
-  if (error && (error.code === '42703' || /description|images/i.test(error.message))) {
+  if (error && isMissingCatalogColumns(error)) {
     ({ data, error } = await supabase
       .from('products')
-      .select('id, sku, name, category, price, image, status')
+      .select('id, sku, name, description, category, price, image, images, status')
       .order('created_at', { ascending: true }));
+    compatibilityMessage = 'Algunas descripciones de fotos no están disponibles. Ejecuta supabase-catalog-migration.sql para activarlas.';
+
+    if (error && isMissingCatalogColumns(error)) {
+      ({ data, error } = await supabase
+        .from('products')
+        .select('id, sku, name, category, price, image, status')
+        .order('created_at', { ascending: true }));
+      compatibilityMessage = 'El catálogo se muestra en modo compatible. Ejecuta supabase-catalog-migration.sql para habilitar descripciones y fotos adicionales.';
+    }
   }
 
   if (error) throw error;
   if (!data) throw new Error('Supabase devolvió una respuesta vacía.');
+  if (catalogNotice) {
+    catalogNotice.textContent = compatibilityMessage;
+    catalogNotice.hidden = !compatibilityMessage;
+  }
   products = data.map(product => ({
     ...product,
     description: product.description || '',
-    images: Array.isArray(product.images) ? product.images : []
+    image_description: product.image_description || '',
+    images: Array.isArray(product.images) ? product.images : [],
+    image_descriptions: Array.isArray(product.image_descriptions) ? product.image_descriptions : []
   }));
+}
+
+function isMissingCatalogColumns(error) {
+  return error.code === '42703' || /description|images/i.test(error.message);
 }
 
 function showCatalogError(message) {
@@ -75,27 +105,43 @@ function showCatalogError(message) {
   productsGrid.replaceChildren(notice);
 }
 
-function renderProducts(categoryFilter = 'all') {
+function renderProducts(categoryFilter = currentCategory) {
+  currentCategory = categoryFilter;
   if (!productsGrid) return;
   filterBtns.forEach(button => {
     button.classList.toggle('active', button.dataset.category === categoryFilter);
   });
   document.getElementById('products-heading').textContent = categoryFilter === 'featured'
     ? 'PRODUCTOS DESTACADOS'
+    : categoryFilter === 'favorites'
+      ? 'MIS FAVORITOS'
     : categoryFilter === 'all'
       ? 'TODOS LOS PRODUCTOS'
       : `COLECCIÓN: ${categoryFilter.toLocaleUpperCase('es-MX')}`;
   productsGrid.innerHTML = '';
 
   let filtered;
-  if (categoryFilter === 'featured') {
+  if (categoryFilter === 'featured' && !searchTerm) {
     const featuredByCategory = new Map();
     products.forEach(product => featuredByCategory.set(product.category, product));
     filtered = Array.from(featuredByCategory.values());
   } else {
-    filtered = categoryFilter === 'all'
+    filtered = (categoryFilter === 'all' || categoryFilter === 'featured')
       ? products
-      : products.filter(product => product.category === categoryFilter);
+      : categoryFilter === 'favorites'
+        ? products.filter(product => favorites.includes(product.sku))
+        : products.filter(product => product.category === categoryFilter);
+  }
+
+  // Buscador y orden por precio
+  const term = searchTerm.trim().toLocaleLowerCase('es-MX');
+  if (term) {
+    filtered = filtered.filter(product =>
+      `${product.name} ${product.category} ${product.sku} ${product.description}`.toLocaleLowerCase('es-MX').includes(term));
+  }
+  if (sortMode !== 'default') {
+    filtered = [...filtered].sort((a, b) =>
+      sortMode === 'price-asc' ? Number(a.price) - Number(b.price) : Number(b.price) - Number(a.price));
   }
 
   if (filtered.length === 0) {
@@ -108,7 +154,7 @@ function renderProducts(categoryFilter = 'all') {
 
   filtered.forEach(product => {
     const isAvailable = product.status === 'Disponible';
-    const imageUrls = getProductImageUrls(product);
+    const gallery = getProductImages(product);
     const card = document.createElement('div');
     card.className = 'card';
 
@@ -120,13 +166,16 @@ function renderProducts(categoryFilter = 'all') {
     const sku = document.createElement('small');
     const name = document.createElement('h3');
     const description = document.createElement('p');
+    const imageCaption = document.createElement('p');
     const price = document.createElement('p');
     const addButton = document.createElement('button');
 
     imageContainer.className = 'card-img-placeholder';
     image.className = 'product-main-image';
-    image.src = imageUrls[0] || product.image;
-    image.alt = product.name;
+    image.src = gallery[0]?.url || product.image;
+    image.alt = gallery[0]?.description
+      ? `${product.name}: ${gallery[0].description}`
+      : product.name;
     image.loading = 'lazy';
     image.decoding = 'async';
     content.className = 'card-content';
@@ -138,6 +187,9 @@ function renderProducts(categoryFilter = 'all') {
     name.textContent = product.name;
     description.className = 'product-description';
     description.textContent = product.description || '';
+    imageCaption.className = 'product-image-caption';
+    imageCaption.textContent = gallery[0]?.description || '';
+    imageCaption.hidden = !gallery[0]?.description;
     price.style.cssText = 'color: var(--accent-gold); font-size: 1.2rem; font-weight: 800; margin-bottom: 1rem;';
     price.textContent = `$${Number(product.price).toFixed(2)} MXN`;
     addButton.type = 'button';
@@ -153,45 +205,157 @@ function renderProducts(categoryFilter = 'all') {
     if (product.description) content.appendChild(description);
     content.append(price, addButton);
     imageContainer.appendChild(image);
+    imageContainer.append(createFavButton(product.sku), createQuickViewButton(product.sku));
 
-    if (imageUrls.length > 1) {
+    if (gallery.length > 1) {
       const thumbnails = document.createElement('div');
       thumbnails.className = 'product-image-thumbnails';
 
-      imageUrls.forEach((url, index) => {
+      gallery.forEach((photo, index) => {
         const thumbnail = document.createElement('button');
         const thumbnailImage = document.createElement('img');
         thumbnail.type = 'button';
         thumbnail.className = 'product-image-thumb';
         thumbnail.dataset.sku = product.sku;
         thumbnail.dataset.imageIndex = String(index);
-        thumbnail.setAttribute('aria-label', `Ver foto ${index + 1} de ${product.name}`);
+        thumbnail.setAttribute('aria-label', `Ver foto ${index + 1} de ${product.name}${photo.description ? `: ${photo.description}` : ''}`);
         thumbnail.setAttribute('aria-pressed', String(index === 0));
-        thumbnailImage.src = url;
+        thumbnailImage.src = photo.url;
         thumbnailImage.alt = '';
         thumbnailImage.loading = 'lazy';
         thumbnail.appendChild(thumbnailImage);
         thumbnails.appendChild(thumbnail);
       });
 
-      card.append(imageContainer, thumbnails, content);
+      card.append(imageContainer, imageCaption, thumbnails, content);
     } else {
-      card.append(imageContainer, content);
+      card.append(imageContainer, imageCaption, content);
     }
     productsGrid.appendChild(card);
+    observeReveal([card]);
   });
 }
 
-function getProductImageUrls(product) {
-  const additionalImages = Array.isArray(product.images)
-    ? product.images.map(path => (
-      path.startsWith('http')
-        ? path
-        : supabase.storage.from('product-images').getPublicUrl(path).data.publicUrl
-    ))
-    : [];
+// ---- Esqueletos de carga ----
+function showSkeletons(count = 4) {
+  if (!productsGrid) return;
+  const cards = Array.from({ length: count }, () => {
+    const card = document.createElement('div');
+    card.className = 'card skeleton-card';
+    card.innerHTML = '<div class="sk sk-img"></div><div class="card-content"><div class="sk sk-line"></div><div class="sk sk-line short"></div><div class="sk sk-line"></div></div>';
+    return card;
+  });
+  productsGrid.replaceChildren(...cards);
+}
 
-  return [...new Set([product.image, ...additionalImages].filter(Boolean))];
+// ---- Favoritos (guardados en el navegador) ----
+function loadFavorites() {
+  try {
+    return JSON.parse(localStorage.getItem('marcomercios_favs')) || [];
+  } catch {
+    return [];
+  }
+}
+
+function createFavButton(sku) {
+  const button = document.createElement('button');
+  const active = favorites.includes(sku);
+  button.type = 'button';
+  button.className = 'fav-btn';
+  button.dataset.sku = sku;
+  button.textContent = active ? '♥' : '♡';
+  button.setAttribute('aria-pressed', String(active));
+  button.setAttribute('aria-label', 'Guardar en favoritos');
+  return button;
+}
+
+function toggleFavorite(sku, button) {
+  favorites = favorites.includes(sku) ? favorites.filter(item => item !== sku) : [...favorites, sku];
+  localStorage.setItem('marcomercios_favs', JSON.stringify(favorites));
+  if (currentCategory === 'favorites') return renderProducts();
+  const active = favorites.includes(sku);
+  button.textContent = active ? '♥' : '♡';
+  button.setAttribute('aria-pressed', String(active));
+}
+
+// ---- Vista rápida ----
+function createQuickViewButton(sku) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'quick-view-btn';
+  button.dataset.sku = sku;
+  button.textContent = 'Vista rápida';
+  return button;
+}
+
+function openQuickView(sku) {
+  const product = products.find(item => item.sku === sku);
+  if (!product || !qvModal) return;
+
+  const isAvailable = product.status === 'Disponible';
+  const image = document.createElement('img');
+  const info = document.createElement('div');
+  const category = document.createElement('span');
+  const name = document.createElement('h3');
+  const price = document.createElement('p');
+  const imageCaption = document.createElement('p');
+  const description = document.createElement('p');
+  const addButton = document.createElement('button');
+
+  const gallery = getProductImages(product);
+  image.src = gallery[0]?.url || product.image;
+  image.alt = product.name;
+  info.className = 'qv-info';
+  category.className = 'qv-cat';
+  category.textContent = product.category;
+  name.id = 'qv-name';
+  name.textContent = product.name;
+  price.className = 'qv-price';
+  price.textContent = `$${Number(product.price).toFixed(2)} MXN`;
+  imageCaption.className = 'product-image-caption';
+  imageCaption.textContent = gallery[0]?.description || '';
+  description.textContent = product.description || '';
+  addButton.type = 'button';
+  addButton.className = 'btn-primary';
+  addButton.disabled = !isAvailable;
+  addButton.textContent = isAvailable ? 'Añadir al carrito' : 'Agotado';
+  addButton.addEventListener('click', () => {
+    addToCart(sku);
+    closeQuickView();
+  });
+
+  info.append(category, name, price);
+  if (gallery[0]?.description) info.appendChild(imageCaption);
+  if (product.description) info.appendChild(description);
+  info.appendChild(addButton);
+  qvModal.querySelector('.qv-body').replaceChildren(image, info);
+  qvModal.classList.add('open');
+}
+
+function closeQuickView() {
+  if (qvModal) qvModal.classList.remove('open');
+}
+
+function getProductImages(product) {
+  const images = [
+    { url: product.image, description: product.image_description || '' },
+    ...(product.images || []).map((path, index) => ({
+      url: path.startsWith('http')
+        ? path
+        : supabase.storage.from('product-images').getPublicUrl(path).data.publicUrl,
+      description: product.image_descriptions?.[index] || ''
+    }))
+  ].filter(photo => photo.url);
+
+  return images.reduce((unique, photo) => {
+    const existing = unique.find(item => item.url === photo.url);
+    if (existing) {
+      if (!existing.description) existing.description = photo.description;
+    } else {
+      unique.push(photo);
+    }
+    return unique;
+  }, []);
 }
 
 function setupEventListeners() {
@@ -218,16 +382,36 @@ function setupEventListeners() {
     productsGrid.addEventListener('click', (event) => {
       if (!(event.target instanceof Element)) return;
 
+      const favButton = event.target.closest('.fav-btn');
+      if (favButton) {
+        toggleFavorite(favButton.dataset.sku, favButton);
+        return;
+      }
+
+      const quickButton = event.target.closest('.quick-view-btn');
+      if (quickButton) {
+        openQuickView(quickButton.dataset.sku);
+        return;
+      }
+
       const thumbnail = event.target.closest('.product-image-thumb');
       if (thumbnail) {
         const product = products.find(item => item.sku === thumbnail.dataset.sku);
         const card = thumbnail.closest('.card');
         const mainImage = card?.querySelector('.product-main-image');
         const imageIndex = Number(thumbnail.dataset.imageIndex);
-        const imageUrl = product && getProductImageUrls(product)[imageIndex];
+        const photo = product && getProductImages(product)[imageIndex];
 
-        if (mainImage instanceof HTMLImageElement && imageUrl) {
-          mainImage.src = imageUrl;
+        if (mainImage instanceof HTMLImageElement && photo) {
+          mainImage.src = photo.url;
+          mainImage.alt = photo.description
+            ? `${product.name}: ${photo.description}`
+            : product.name;
+          const caption = card.querySelector('.product-image-caption');
+          if (caption instanceof HTMLElement) {
+            caption.textContent = photo.description;
+            caption.hidden = !photo.description;
+          }
           card.querySelectorAll('.product-image-thumb').forEach(button => {
             button.setAttribute('aria-pressed', String(button === thumbnail));
           });
@@ -246,6 +430,36 @@ function setupEventListeners() {
   if (cartToggleBtn) cartToggleBtn.addEventListener('click', () => cartModal.classList.add('open'));
   if (closeCartBtn) closeCartBtn.addEventListener('click', () => cartModal.classList.remove('open'));
   if (checkoutWhatsappBtn) checkoutWhatsappBtn.addEventListener('click', processWhatsappOrder);
+
+  // Buscador (con una pequeña pausa para no renderizar en cada tecla) y orden
+  let searchTimer;
+  if (searchInput) {
+    searchInput.addEventListener('input', () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        searchTerm = searchInput.value;
+        renderProducts();
+      }, 250);
+    });
+  }
+  if (sortSelect) {
+    sortSelect.addEventListener('change', () => {
+      sortMode = sortSelect.value;
+      renderProducts();
+    });
+  }
+
+  // Cerrar vista rápida y carrito
+  if (qvModal) {
+    qvModal.addEventListener('click', (event) => {
+      if (event.target === qvModal || event.target.closest('#qv-close')) closeQuickView();
+    });
+  }
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    closeQuickView();
+    if (cartModal) cartModal.classList.remove('open');
+  });
 }
 
 function addToCart(sku) {
@@ -261,7 +475,13 @@ function addToCart(sku) {
 
   saveCartToStorage();
   updateCartUI();
-  cartModal.classList.add('open');
+  showToast(`${product.name} añadido al carrito`, {
+    actionLabel: 'Ver carrito',
+    onAction: () => cartModal.classList.add('open')
+  });
+  cartCounter.classList.remove('bump');
+  void cartCounter.offsetWidth; // reinicia la animación
+  cartCounter.classList.add('bump');
 }
 
 window.changeQuantity = function(sku, delta) {
@@ -341,7 +561,20 @@ function saveCartToStorage() {
 
 function loadCartFromStorage() {
   const stored = localStorage.getItem('marcomercios_cart');
-  if (stored) cart = JSON.parse(stored);
+  if (!stored) return;
+
+  try {
+    const savedCart = JSON.parse(stored);
+    if (!Array.isArray(savedCart)) throw new Error('El carrito guardado no es válido.');
+    cart = savedCart.filter(item =>
+      item && typeof item.sku === 'string' && Number.isInteger(item.quantity) && item.quantity > 0);
+    if (cart.length !== savedCart.length) {
+      showToast('Se omitieron artículos inválidos del carrito guardado.');
+    }
+  } catch {
+    cart = [];
+    showToast('No se pudo restaurar el carrito guardado; se inició uno nuevo.');
+  }
 }
 
 function processWhatsappOrder() {

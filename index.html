@@ -7,7 +7,7 @@
   <!-- Google Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@300;400;600;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Montserrat:wght@300;400;600;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -16,7 +16,8 @@
   <header class="header">
     <div class="nav-container">
       <a href="#" class="logo">MARCOMERCIOS<span>.</span></a>
-      <nav class="nav-links">
+      <button id="menu-toggle" class="menu-toggle" type="button" aria-label="Abrir menú" aria-expanded="false" aria-controls="nav-links"><span></span><span></span><span></span></button>
+      <nav class="nav-links" id="nav-links">
         <a href="#productos">Productos</a>
         <a href="#categorias">Categorías</a>
         <a href="#nosotros">Nosotros</a>
@@ -37,9 +38,10 @@
 <section class="hero">
   <div class="hero-content">
     <span class="badge">Colección Exclusiva</span>
-    <h1>ELEVA TU ESTILO AL SIGUIENTE NIVEL</h1>
-    <p></p>
+    <h1>Eleva tu estilo al <em>siguiente nivel</em></h1>
+    <p>Perfumería fina, oro laminado, gorras y ropa deportiva. Elige y pide directo por WhatsApp.</p>
     <a href="#productos" class="btn-primary">Explorar Catálogo</a>
+    <a href="https://wa.me/523411057485?text=Hola%20Marcomercios,%20me%20gustar%C3%ADa%20recibir%20m%C3%A1s%20informaci%C3%B3n" class="btn-primary btn-outline" target="_blank" rel="noopener">Pedir por WhatsApp</a>
 
     <!-- Barra deslizante en bucle (Marquee) -->
     <div class="ticker-container">
@@ -114,9 +116,21 @@
       <button class="filter-btn" data-category="Oro Laminado">Oro Laminado</button>
       <button class="filter-btn" data-category="Gorras">Gorras</button>
       <button class="filter-btn" data-category="Ropa/Sport">Ropa / Sport</button>
+      <button class="filter-btn" data-category="favorites">Favoritos</button>
+    </div>
+
+    <!-- Buscador y orden -->
+    <div class="catalog-tools">
+      <input id="search-input" type="search" placeholder="Buscar producto..." aria-label="Buscar producto">
+      <select id="sort-select" aria-label="Ordenar productos">
+        <option value="default">Orden: recomendado</option>
+        <option value="price-asc">Precio: menor a mayor</option>
+        <option value="price-desc">Precio: mayor a menor</option>
+      </select>
     </div>
 
     <!-- Grid de Productos (Renderizado por js/cart.js) -->
+    <p id="catalog-notice" class="catalog-notice" role="status" hidden></p>
     <div id="products-grid" class="grid-categories"></div>
   </section>
 
@@ -177,6 +191,18 @@
     <span>Contáctanos</span>
   </a>
 
+  <!-- Vista rápida de producto -->
+  <div id="qv-modal" class="qv-modal" role="dialog" aria-modal="true" aria-labelledby="qv-name">
+    <div class="qv-content">
+      <button id="qv-close" class="close-cart" type="button" aria-label="Cerrar">&times;</button>
+      <div class="qv-body"></div>
+    </div>
+  </div>
+
+  <!-- Aviso al añadir al carrito -->
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="js/ui.js"></script>
   <script type="module" src="js/cart.js"></script>
 </body>
 </html>
